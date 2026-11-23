@@ -1,0 +1,64 @@
+DEFECTS FOUND AND FIXED
+
+1. SQL injection (repository.py: get_product, get_saved_cart)
+   - Problem: queries built with f-strings; input could read other users' carts or all products.
+   - Fix: parameterized queries.
+
+2. No quantity validation (cart.py: add_item, remove_item)
+   - Problem: 0, negatives, floats, bools, strings accepted; remove_item(sku, -5) added items.
+   - Fix: quantity must be a positive int, otherwise ValueError.
+
+3. Stock check ignores cart contents (cart.py: add_item)
+   - Problem: repeated adds could exceed available stock.
+   - Fix: check existing cart quantity + requested quantity against stock.
+
+4. Float money (cart.py, repository.py)
+   - Problem: float arithmetic gives rounding drift and unrounded cents.
+   - Fix: Decimal, rounded half-up to cents.
+
+5. Stale discount after cart edit (cart.py: apply_discount)
+   - Problem: discount stored as a frozen total; adding/removing items left the wrong price.
+   - Fix: store only the code; recalculate from the current subtotal.
+
+6. Stacking and negative discounts (cart.py: apply_discount)
+   - Problem: codes stacked on the discounted total; SAVE15 could make the total negative; code case/whitespace rejected.
+   - Fix: one active code that replaces the previous; fixed discount capped at subtotal; code normalized; invalid code leaves existing discount unchanged.
+
+7. Repeated load doubles quantities (cart.py: load)
+   - Problem: load() called add_item on existing lines; stale/unknown/over-stock saved items mishandled.
+   - Fix: load replaces the cart, merges duplicates, skips unknown SKUs, clamps to current stock.
+
+8. Stock lost on failed payment (checkout.py)
+   - Problem: stock decremented before payment and never restored on decline or error.
+   - Fix: reserve stock, charge, release stock if declined or errored.
+
+9. No stock check at checkout / overselling (checkout.py, repository.py: update_stock)
+   - Problem: stock could go negative; two carts could buy the last items; multi-line decrement could be partial.
+   - Fix: reserve_stock runs in one transaction with UPDATE ... WHERE stock >= ?; all lines or none. Added CHECK (stock >= 0).
+
+10. Duplicate charges on repeated checkout (checkout.py)
+    - Problem: same request charged again and created another order; request_id was only printed.
+    - Fix: request_id required and UNIQUE; order row claimed before charging; a repeat returns the stored result with no new charge.
+
+11. Cart cleared after failed payment (checkout.py)
+    - Problem: cart emptied and saved empty even on decline or payment error.
+    - Fix: cart cleared only when status is paid.
+
+12. Payment token printed to console (checkout.py)
+    - Problem: sensitive data written to logs; also a dead/misleading "large order" block.
+    - Fix: removed both; error logging includes the order id only.
+
+13. list_orders leaks all users' orders (repository.py)
+    - Problem: user_id argument ignored; every order returned.
+    - Fix: WHERE user_id = ?. Replaying another user's request_id returns invalid_request.
+
+14. Connection leaks and no rollback (repository.py)
+    - Problem: connections not closed on exceptions; no rollback; saved_cart allowed duplicate rows.
+    - Fix: _tx() context manager (commit/rollback, always closes); PRIMARY KEY (user_id, sku) on saved_cart.
+
+ASSUMPTIONS
+- request_id is an idempotency key; retrying after a failure needs a new request_id.
+- FREESHIP is valid but does not change the total (no shipping charge exists).
+- Fixed discounts cannot push the total below 0.00.
+- Prices are read when an item is added or loaded, not re-read at checkout.
+- A crash between reserving stock and recording the payment result leaves a pending order with stock held (would need a cleanup job).
